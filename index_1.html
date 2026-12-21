@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>技工物 進行ボード</title>
+<style>
+/* 配色: 医院ロゴの青を主役に、完了は緑、警告は赤。レイアウト: 上に集計と登録、下に完成予定日順のカード一覧 */
+:root{--bg:#f2f5f9;--surface:#fff;--ink:#14243a;--muted:#5d6b7e;--line:#d5dde8;--accent:#1560bd;--accent-soft:#e3eefb;--done:#12805c;--done-soft:#dff3ea;--warn:#a86200;--warn-soft:#fff1d6;--crit:#c8202f;--crit-soft:#fde3e5;
+--font:"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic UI","Yu Gothic",Meiryo,system-ui,sans-serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1722;--surface:#18222f;--ink:#e6edf6;--muted:#9aa8ba;--line:#2c3a4c;--accent:#6aaaf2;--accent-soft:#1b3350;--done:#4fc79b;--done-soft:#143a2d;--warn:#f0b454;--warn-soft:#3d2f10;--crit:#ff6b76;--crit-soft:#4a1a20}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1722;--surface:#18222f;--ink:#e6edf6;--muted:#9aa8ba;--line:#2c3a4c;--accent:#6aaaf2;--accent-soft:#1b3350;--done:#4fc79b;--done-soft:#143a2d;--warn:#f0b454;--warn-soft:#3d2f10;--crit:#ff6b76;--crit-soft:#4a1a20}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.5;font-variant-numeric:tabular-nums}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 48px;display:flex;flex-direction:column;gap:18px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#app{display:flex;flex-direction:column;gap:18px}
+[hidden]{display:none!important}
+.gate{max-width:420px;margin:24px auto;width:100%}
+.gate h2{font-size:17px;margin:0 0 12px}
+.gate .f{margin-bottom:10px}
+.gate p{font-size:13px;color:var(--muted);margin:0 0 12px}
+#logout{margin-left:auto;min-height:34px;padding:4px 12px;font-size:13px}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px}
+h1{font-size:22px;margin:0;letter-spacing:.02em}
+#today{color:var(--muted);font-size:14px}
+#notice{display:none;border-left:4px solid var(--warn);background:var(--warn-soft);padding:8px 12px;border-radius:6px;font-size:14px}
+#notice.on{display:block}
+</style>
+<header>
+  <h1>技工物 進行ボード</h1>
+  <span id="today"></span>
+  <button class="btn" id="logout" type="button" hidden>ログアウト</button>
+</header>
+<div id="notice" role="status"></div>
+
+<section id="setup" class="panel gate" hidden>
+  <h2>接続先の設定（最初の1回だけ）</h2>
+  <p>SupabaseのProject URLとAnon Keyを入力してください。この端末に保存されます。</p>
+  <form id="setupform" autocomplete="off">
+    <div class="f"><label for="s-url">Project URL</label><input id="s-url" type="url" placeholder="https://xxxx.supabase.co" required></div>
+    <div class="f"><label for="s-key">Anon Key</label><input id="s-key" required></div>
+    <button class="btn primary" type="submit">保存する</button>
+  </form>
+</section>
+
+<section id="login" class="panel gate" hidden>
+  <h2>スタッフログイン</h2>
+  <form id="loginform">
+    <div class="f"><label for="l-mail">メールアドレス</label><input id="l-mail" type="email" autocomplete="username" required></div>
+    <div class="f"><label for="l-pass">パスワード</label><input id="l-pass" type="password" autocomplete="current-password" required></div>
+    <button class="btn primary" id="l-submit" type="submit">ログイン</button>
+  </form>
+</section>
+
+<div id="app" hidden>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 14px;border-top:4px solid var(--accent)}
+.tile b{display:block;font-size:26px;line-height:1.2}
+.tile span{font-size:13px;color:var(--muted)}
+.tile.crit{border-top-color:var(--crit)}.tile.crit b{color:var(--crit)}
+.tile.warn{border-top-color:var(--warn)}.tile.warn b{color:var(--warn)}
+@media (max-width:560px){.tiles{grid-template-columns:repeat(2,1fr)}}
+</style>
+<section class="tiles" aria-label="集計">
+  <div class="tile"><b id="n-active">–</b><span>進行中</span></div>
+  <div class="tile crit"><b id="n-alert">–</b><span>点滅アラート</span></div>
+  <div class="tile crit"><b id="n-late">–</b><span>完成予定日を超過</span></div>
+  <div class="tile warn"><b id="n-soon">–</b><span>完成予定が今日・明日</span></div>
+</section>
+
+<style>
+#add h2,.listhead h2{font-size:16px;margin:0 0 10px}
+#add form{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:flex-end}
+.f{display:flex;flex-direction:column;gap:3px;flex:1 1 170px;min-width:0}
+.f label{font-size:12px;color:var(--muted)}
+.f input,.f select{border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:8px 10px;min-height:40px;width:100%}
+.f output{min-height:40px;display:flex;align-items:center;font-weight:700;color:var(--accent)}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:7px;padding:8px 14px;min-height:40px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700}
+:root[data-theme="dark"] .btn.primary{color:#0f1722}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.primary{color:#0f1722}}
+.btn.danger{color:var(--crit);border-color:var(--crit)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+</style>
+<section id="add" class="panel">
+  <h2>技工物を登録</h2>
+  <form id="addform" autocomplete="off">
+    <div class="f"><label for="a-name">患者氏名</label><input id="a-name" maxlength="40" required></div>
+    <div class="f"><label for="a-type">技工物</label><select id="a-type"></select></div>
+    <div class="f" id="a-kindwrap" hidden><label for="a-kind">種類</label><select id="a-kind"></select></div>
+    <div class="f"><label for="a-appt">アポイント日</label><input id="a-appt" type="date" required></div>
+    <div class="f" style="flex:0 1 150px"><label for="a-due">完成予定日（前々日）</label><output id="a-due">—</output></div>
+    <button class="btn primary" id="a-submit" type="submit">登録する</button>
+  </form>
+</section>
+
+<style>
+.listhead{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between}
+.listhead h2{margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 12px;font-size:13px;min-height:32px}
+.chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+:root[data-theme="dark"] .chip[aria-pressed="true"]{color:#0f1722}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .chip[aria-pressed="true"]{color:#0f1722}}
+#list,#donelist{display:flex;flex-direction:column;gap:12px}
+.empty{color:var(--muted);text-align:center;padding:28px 12px;border:1px dashed var(--line);border-radius:10px}
+.case{background:var(--surface);border:1px solid var(--line);border-left:6px solid var(--accent);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.case.s-alert,.case.s-late{border-left-color:var(--crit)}
+.case.s-soon{border-left-color:var(--warn)}
+.case.s-done{border-left-color:var(--done)}
+.top{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.name{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+.badge{font-size:12px;background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:2px 8px;font-weight:700}
+.pill{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:700;background:var(--accent-soft);color:var(--accent)}
+.s-alert .pill,.s-late .pill{background:var(--crit);color:#fff}
+.s-soon .pill{background:var(--warn-soft);color:var(--warn)}
+.s-done .pill{background:var(--done-soft);color:var(--done)}
+.tools{margin-left:auto;display:flex;gap:6px}
+.tools .btn{min-height:32px;padding:3px 10px;font-size:13px}
+.dates{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--muted)}
+.dates b{color:var(--ink)}
+.dates .late{color:var(--crit);font-weight:700}
+.why{color:var(--crit);font-weight:700;font-size:14px}
+.steps{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}
+.step{border:1.5px solid var(--line);background:var(--bg);border-radius:8px;padding:6px 10px;min-height:44px;display:flex;align-items:center;gap:7px;text-align:left;line-height:1.25}
+.step .mk{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--muted);display:grid;place-items:center;font-size:12px;flex:none;color:var(--muted)}
+.step small{display:block;font-size:11px;color:var(--muted)}
+.step.next{border-color:var(--accent);background:var(--accent-soft)}
+.step.done{background:var(--done);border-color:var(--done);color:#fff}
+.step.done .mk{background:#fff;border-color:#fff;color:var(--done);font-weight:700}
+.step.done small{color:#fff;opacity:.85}
+:root[data-theme="dark"] .step.done{color:#0f1722}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .step.done{color:#0f1722}}
+.step.alert{background:var(--crit);border-color:var(--crit);color:#fff;font-weight:700;animation:blink 1s steps(1,end) infinite}
+.step.alert .mk{border-color:#fff;color:#fff}
+.step.alert small{color:#fff}
+@keyframes blink{50%{background:var(--crit-soft);color:var(--crit);box-shadow:0 0 0 3px var(--crit)}}
+details.panel summary{cursor:pointer;font-weight:700}
+#donelist{margin-top:12px}
+</style>
+<section>
+  <div class="listhead">
+    <h2>進行中（完成予定日が近い順）</h2>
+    <div class="chips" id="chips" role="group" aria-label="技工物で絞り込み"></div>
+  </div>
+</section>
+<section id="list" aria-live="polite"><div class="empty">読み込み中…</div></section>
+<details class="panel" id="donewrap" hidden>
+  <summary id="donesum">納品済み</summary>
+  <div id="donelist"></div>
+</details>
+
+</div>
+
+<style>
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);padding:18px;width:min(92vw,400px)}
+dialog::backdrop{background:rgba(10,20,35,.5)}
+dialog h3{margin:0 0 12px;font-size:17px}
+dialog .f{margin-bottom:10px}
+.row{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:8px;font-size:14px;max-width:92vw;display:none;z-index:9}
+#toast.on{display:block}
+</style>
+<dialog id="editdlg">
+  <form id="editform" method="dialog" autocomplete="off">
+    <h3>登録内容を修正</h3>
+    <div class="f"><label for="e-name">患者氏名</label><input id="e-name" maxlength="40" required></div>
+    <div class="f" id="e-kindwrap"><label for="e-kind">種類</label><select id="e-kind"></select></div>
+    <div class="f"><label for="e-appt">アポイント日</label><input id="e-appt" type="date" required></div>
+    <div class="row"><button class="btn" type="button" id="e-cancel">やめる</button><button class="btn primary" type="submit">保存する</button></div>
+  </form>
+</dialog>
+<dialog id="deldlg">
+  <h3>この技工物を削除しますか</h3>
+  <p id="del-text" style="margin:0 0 12px"></p>
+  <div class="row"><button class="btn" type="button" id="d-cancel">やめる</button><button class="btn danger" type="button" id="d-ok">削除する</button></div>
+</dialog>
+<div id="toast" role="alert"></div>
+
+</main>
+<script>
+"use strict";
+// ---- 工程表（技工作業工程.pdf より） ----
+const KINDS=["ナイトガード","リテーナー","ホワイトニングトレー"];
+const TYPES={
+  hocad:{label:"保CAD",steps:["模型作り","設計","削り出し","調整・研磨","納品"]},
+  tray:{label:"ナイトガード／リテーナー／ホワイトニングトレー",short:"NG・リテーナー・WT",steps:["模型作り","プレス","カット・研磨","納品"]},
+  splint:{label:"スプリント",steps:["模型作り","レジン盛り or プレス","研磨","納品"]},
+  plate:{label:"床装置",steps:["模型作り","クラスプ","レジン盛り","研磨","納品"],alerts:[{steps:[1],days:2}]},
+  impAes:{label:"インプラント 審美部位",steps:["模型作り","咬合器装着","スキャン","アバットメント設計","削り出し","焼成","調整・接着","スキャン","クラウン設計","削り出し","焼成","調整・色付け","納品"],alerts:[{steps:[6,7],days:3}]},
+  impMolar:{label:"インプラント 大臼歯",steps:["模型作り","咬合器装着","スキャン","アバットメント設計","外注","調整・スキャン","クラウン設計","削り出し","焼成","調整・色付け","納品"],alerts:[{steps:[5],days:3}]},
+  guide:{label:"インプラントガイド",steps:["診断用Wax-up","模型のスキャン","マッチング","プレス","穴あけ・研磨","納品"],alerts:[{steps:[2],days:1}]}
+};
+const DUE_OFFSET=2; // 完成予定日 = アポイント日の前々日
+
+// ---- 日付 ----
+const DAY=864e5, WD="日月火水木金土";
+const okDate=s=>typeof s==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(s);
+const toMs=s=>{const[y,m,d]=s.split("-").map(Number);return Date.UTC(y,m-1,d)};
+const toStr=ms=>new Date(ms).toISOString().slice(0,10);
+const addDays=(s,n)=>toStr(toMs(s)+n*DAY);
+const diff=(a,b)=>Math.round((toMs(a)-toMs(b))/DAY);
+const todayStr=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+const fmt=s=>{const d=new Date(toMs(s));return (d.getUTCMonth()+1)+"/"+d.getUTCDate()+"（"+WD[d.getUTCDay()]+"）"};
+
+// ---- 判定 ----
+function judge(c,today){
+  const t=TYPES[c.type], due=addDays(c.appt,-DUE_OFFSET), left=diff(due,today);
+  const done=i=>!!(c.done&&c.done[i]);
+  const finished=done(t.steps.length-1);
+  const deadline={}, alertSteps=[];
+  for(const a of t.alerts||[])for(const i of a.steps){
+    deadline[i]=addDays(due,-a.days);
+    if(!finished&&!done(i)&&left<=a.days)alertSteps.push(i);
+  }
+  let status="active";
+  if(finished)status="done";else if(alertSteps.length)status="alert";else if(left<0)status="late";else if(left<=1)status="soon";
+  const count=t.steps.filter((_,i)=>done(i)).length;
+  return {t,due,left,done,finished,deadline,alertSteps,status,count,late:!finished&&left<0};
+}
+
+// ---- 画面 ----
+const $=id=>document.getElementById(id);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const state={cases:[],filter:"all",loaded:false,canWrite:true};
+let sb=null;
+
+function fillSelect(sel,pairs){sel.replaceChildren(...pairs.map(([v,l])=>{const o=el("option",null,l);o.value=v;return o}))}
+fillSelect($("a-type"),Object.entries(TYPES).map(([k,t])=>[k,t.label]));
+fillSelect($("a-kind"),KINDS.map(k=>[k,k]));
+fillSelect($("e-kind"),KINDS.map(k=>[k,k]));
+
+function syncAddForm(){
+  $("a-kindwrap").hidden=$("a-type").value!=="tray";
+  const v=$("a-appt").value;
+  $("a-due").textContent=okDate(v)?fmt(addDays(v,-DUE_OFFSET)):"—";
+}
+$("a-type").addEventListener("change",syncAddForm);
+$("a-appt").addEventListener("input",syncAddForm);
+
+function chips(){
+  const items=[["all","すべて"],["alert","アラートのみ"],...Object.entries(TYPES).map(([k,t])=>[k,t.short||t.label])];
+  $("chips").replaceChildren(...items.map(([k,l])=>{
+    const b=el("button","chip",l);b.type="button";b.setAttribute("aria-pressed",String(state.filter===k));
+    b.addEventListener("click",()=>{state.filter=k;chips();render()});return b}));
+}
+
+function card(c,j){
+  const a=el("article","case s-"+j.status);
+  const top=el("div","top");
+  top.append(el("span","name",c.name));
+  top.append(el("span","badge",c.type==="tray"&&KINDS.includes(c.kind)?c.kind:j.t.label));
+  const pillText={done:"納品済み",alert:"アラート",late:"遅延",soon:"期限間近",active:"進行中"}[j.status];
+  top.append(el("span","pill",pillText));
+  const tools=el("div","tools");
+  const eb=el("button","btn","修正");eb.type="button";eb.dataset.key=c.id+":edit";eb.addEventListener("click",()=>openEdit(c));
+  const dbtn=el("button","btn danger","削除");dbtn.type="button";dbtn.dataset.key=c.id+":del";dbtn.addEventListener("click",()=>openDel(c));
+  tools.append(eb,dbtn);top.append(tools);a.append(top);
+
+  const dates=el("div","dates");
+  const d1=el("span");d1.append("アポイント ",el("b",null,fmt(c.appt)));
+  const d2=el("span");d2.append("完成予定 ",el("b",null,fmt(j.due)));
+  const rest=j.finished?"":j.left<0?Math.abs(j.left)+"日超過":j.left===0?"本日まで":"あと"+j.left+"日";
+  if(rest)d2.append(" ",el("span",j.left<=0?"late":null,rest));
+  dates.append(d1,d2,el("span",null,"工程 "+j.count+" / "+j.t.steps.length));
+  a.append(dates);
+
+  if(j.alertSteps.length){
+    a.append(el("div","why","⚠ "+j.alertSteps.map(i=>"「"+j.t.steps[i]+"」").join("")+" が期限（"+fmt(j.deadline[j.alertSteps[0]])+"）までに終わっていません"));
+  }
+
+  const ol=el("ol","steps");
+  const nextIdx=j.t.steps.findIndex((_,i)=>!j.done(i));
+  j.t.steps.forEach((name,i)=>{
+    const li=el("li");
+    const isDone=j.done(i), isAlert=j.alertSteps.includes(i);
+    const b=el("button","step"+(isDone?" done":isAlert?" alert":i===nextIdx&&!j.finished?" next":""));
+    b.type="button";b.dataset.key=c.id+":"+i;b.setAttribute("aria-pressed",String(isDone));
+    b.append(el("span","mk",isDone?"✓":isAlert?"!":String(i+1)));
+    const tx=el("span");tx.append(name);
+    if(isDone&&okDate(c.done[i]))tx.append(el("small",null,fmt(c.done[i])+" 完了"));
+    else if(!isDone&&j.deadline[i])tx.append(el("small",null,"期限 "+fmt(j.deadline[i])));
+    b.append(tx);
+    b.addEventListener("click",()=>toggle(c,i,isDone));
+    li.append(b);ol.append(li);
+  });
+  a.append(ol);
+  return a;
+}
+
+function render(){
+  const today=todayStr();
+  $("today").textContent="今日 "+fmt(today);
+  const key=document.activeElement&&document.activeElement.dataset?document.activeElement.dataset.key:null;
+  const all=state.cases.map(c=>({c,j:judge(c,today)}));
+  const active=all.filter(x=>!x.j.finished), done=all.filter(x=>x.j.finished);
+  if(state.loaded){
+    $("n-active").textContent=active.length;
+    $("n-alert").textContent=active.filter(x=>x.j.alertSteps.length).length;
+    $("n-late").textContent=active.filter(x=>x.j.late).length;
+    $("n-soon").textContent=active.filter(x=>x.j.left===0||x.j.left===1).length;
+  }
+  const f=state.filter;
+  const pick=x=>f==="all"||(f==="alert"?x.j.alertSteps.length>0:x.c.type===f);
+  const shown=active.filter(pick).sort((x,y)=>x.j.due<y.j.due?-1:x.j.due>y.j.due?1:(x.c.created||0)-(y.c.created||0));
+  const list=$("list");
+  if(!state.loaded)list.replaceChildren(el("div","empty","読み込み中…"));
+  else if(!shown.length)list.replaceChildren(el("div","empty",active.length?"この条件に当てはまる技工物はありません。":"進行中の技工物はありません。上の「技工物を登録」から追加してください。"));
+  else list.replaceChildren(...shown.map(x=>card(x.c,x.j)));
+  const dshown=done.filter(x=>f==="all"||x.c.type===f).sort((x,y)=>x.c.appt<y.c.appt?1:-1);
+  $("donewrap").hidden=!dshown.length;
+  $("donesum").textContent="納品済み（"+dshown.length+"件）";
+  $("donelist").replaceChildren(...dshown.map(x=>card(x.c,x.j)));
+  if(key){const t=document.querySelector('[data-key="'+CSS.escape(key)+'"]');if(t)t.focus({preventScroll:true})}
+}
+
+// ---- 接続設定 ----
+// ▼ ここに接続先を書き込むと、最初の設定画面が出なくなります
+const SUPABASE_URL="https://yqmifjizmrgduwyyfavr.supabase.co";
+const SUPABASE_ANON_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlxbWlmaml6bXJnZHV3eXlmYXZyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ1OTA4MzYsImV4cCI6MjA5MDE2NjgzNn0.FQnqvUAy0WWrvgiSB84IMixYZi0LLe26N9DyWl6qGJk";
+const TABLE="giko_cases";
+const ls=k=>{try{return localStorage.getItem(k)||""}catch(e){return ""}};
+
+// ---- 保存 ----
+let toastTimer;
+function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("on");clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("on"),5000)}
+function notice(msg){const n=$("notice");n.textContent=msg||"";n.classList.toggle("on",!!msg)}
+function failed(error){console.error(error);toast("保存できませんでした。通信状態を確認して、もう一度お試しください。");load()}
+
+function clean(r){
+  if(!r||!TYPES[r.type]||!okDate(r.appt))return null;
+  const done={};if(r.done&&typeof r.done==="object")for(const k in r.done)if(r.done[k])done[k]=String(r.done[k]);
+  return {id:r.id,name:String(r.name||"（氏名なし）").slice(0,60),type:r.type,kind:typeof r.kind==="string"?r.kind:"",appt:r.appt,done,created:Date.parse(r.created_at)||0};
+}
+let loading=false;
+async function load(){
+  if(!sb||loading)return;loading=true;
+  const {data,error}=await sb.from(TABLE).select("*");
+  loading=false;
+  if(error){console.error(error);notice("データを読み込めませんでした。通信状態を確認してください。（"+(error.message||"")+"）");state.loaded=true;render();return}
+  notice("");state.cases=data.map(clean).filter(Boolean);state.loaded=true;render();
+}
+
+async function toggle(c,i,wasDone){
+  const done={...c.done};if(wasDone)delete done[i];else done[i]=todayStr();
+  c.done=done;render();
+  const {error}=await sb.from(TABLE).update({done}).eq("id",c.id);
+  if(error)failed(error);
+}
+
+$("addform").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const name=$("a-name").value.trim(), type=$("a-type").value, appt=$("a-appt").value;
+  if(!name||!TYPES[type]||!okDate(appt))return toast("患者氏名とアポイント日を入力してください。");
+  const row={name,type,appt,done:{},kind:type==="tray"?$("a-kind").value:null};
+  $("a-submit").disabled=true;
+  const {data,error}=await sb.from(TABLE).insert(row).select().single();
+  $("a-submit").disabled=false;
+  if(error)return failed(error);
+  const c=clean(data);if(c&&!state.cases.some(x=>x.id===c.id))state.cases.push(c);
+  $("a-name").value="";$("a-appt").value="";syncAddForm();render();$("a-name").focus();
+});
+
+let editing=null,deleting=null;
+function openEdit(c){
+  editing=c;$("e-name").value=c.name;$("e-appt").value=c.appt;
+  $("e-kindwrap").hidden=c.type!=="tray";if(c.type==="tray")$("e-kind").value=KINDS.includes(c.kind)?c.kind:KINDS[0];
+  $("editdlg").showModal();
+}
+$("e-cancel").addEventListener("click",()=>$("editdlg").close());
+$("editform").addEventListener("submit",async ev=>{
+  ev.preventDefault();
+  const c=editing, name=$("e-name").value.trim(), appt=$("e-appt").value;
+  if(!c||!name||!okDate(appt))return;
+  const patch={name,appt};if(c.type==="tray")patch.kind=$("e-kind").value;
+  Object.assign(c,patch);render();$("editdlg").close();
+  const {error}=await sb.from(TABLE).update(patch).eq("id",c.id);
+  if(error)failed(error);
+});
+function openDel(c){deleting=c;$("del-text").textContent=c.name+" さん（"+TYPES[c.type].label+"）の記録を削除します。元には戻せません。";$("deldlg").showModal()}
+$("d-cancel").addEventListener("click",()=>$("deldlg").close());
+$("d-ok").addEventListener("click",async()=>{
+  const c=deleting;$("deldlg").close();if(!c)return;
+  state.cases=state.cases.filter(x=>x.id!==c.id);render();
+  const {error}=await sb.from(TABLE).delete().eq("id",c.id);
+  if(error)failed(error);
+});
+
+// ---- ログインと起動 ----
+function show(which){for(const id of ["setup","login","app"])$(id).hidden=id!==which;$("logout").hidden=which!=="app"}
+let channel=null,signedIn=false;
+function enter(){
+  if(signedIn)return;signedIn=true;show("app");render();load();
+  channel=sb.channel("giko").on("postgres_changes",{event:"*",schema:"public",table:TABLE},()=>load()).subscribe();
+}
+function leave(){
+  signedIn=false;if(channel){sb.removeChannel(channel);channel=null}
+  state.cases=[];state.loaded=false;show("login");
+}
+$("setupform").addEventListener("submit",ev=>{
+  ev.preventDefault();
+  try{localStorage.setItem("giko_url",$("s-url").value.trim());localStorage.setItem("giko_key",$("s-key").value.trim())}catch(e){}
+  start();
+});
+$("loginform").addEventListener("submit",async ev=>{
+  ev.preventDefault();$("l-submit").disabled=true;
+  const {error}=await sb.auth.signInWithPassword({email:$("l-mail").value.trim(),password:$("l-pass").value});
+  $("l-submit").disabled=false;
+  if(error)return toast("ログインできませんでした。メールアドレスとパスワードを確認してください。");
+  $("l-pass").value="";
+});
+$("logout").addEventListener("click",()=>sb&&sb.auth.signOut());
+
+async function start(){
+  const url=SUPABASE_URL||ls("giko_url"), key=SUPABASE_ANON_KEY||ls("giko_key");
+  if(!url||!key)return show("setup");
+  if(!window.supabase){show("login");return notice("接続用の部品を読み込めませんでした。通信状態を確認して、ページを開き直してください。")}
+  try{sb=window.supabase.createClient(url,key)}catch(e){show("setup");return notice("接続先の設定が正しくありません。もう一度入力してください。")}
+  sb.auth.onAuthStateChange((_ev,session)=>{if(session)enter();else leave()});
+  const {data}=await sb.auth.getSession();
+  if(data&&data.session)enter();else show("login");
+}
+chips();syncAddForm();start();
+setInterval(()=>{if(signedIn){render();load()}},5*60*1000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&signedIn){render();load()}});
+</script>
+</body>
+</html>
